@@ -22,14 +22,19 @@ jobs:
         shell: pwsh
         run: |
           $ahkDir = "C:\Program Files\AutoHotkey"
-          $compiler = "$ahkDir\Compiler\Ahk2Exe.exe"
+          $compilerDir = "$ahkDir\Compiler"
+          $compiler = "$compilerDir\Ahk2Exe.exe"
           $baseExe = "$ahkDir\v2\AutoHotkey64.exe"
-          if (!(Test-Path $compiler)) {
-            throw "Ahk2Exe.exe not found at $compiler"
-          }
+
           if (!(Test-Path $baseExe)) {
             throw "AutoHotkey64.exe not found at $baseExe"
           }
+
+          if (!(Test-Path $compiler)) {
+            New-Item -ItemType Directory -Force -Path $compilerDir | Out-Null
+            Invoke-WebRequest -Uri "https://github.com/AutoHotkey/Ahk2Exe/releases/download/Ahk2Exe1.1.37.02a2/Ahk2Exe.exe" -OutFile $compiler
+          }
+
           & $compiler /in "windows\fadobe.ahk" /out "fadobe-windows.exe" /base $baseExe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
