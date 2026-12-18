@@ -1,0 +1,160 @@
+name: Build and Release FAdobe
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install AutoHotkey v2
+        run: choco install autohotkey -y
+
+      - name: Compile AHK to EXE
+        shell: pwsh
+        run: |
+          $ahkDir = "C:\Program Files\AutoHotkey"
+          $compiler = "$ahkDir\Compiler\Ahk2Exe.exe"
+          $baseExe = "$ahkDir\v2\AutoHotkey64.exe"
+          if (!(Test-Path $compiler)) {
+            throw "Ahk2Exe.exe not found at $compiler"
+          }
+          if (!(Test-Path $baseExe)) {
+            throw "AutoHotkey64.exe not found at $baseExe"
+          }
+          & $compiler /in "windows\fadobe.ahk" /out "fadobe-windows.exe" /base $baseExe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: |
+            fadobe-windows.exe
+            windows/fadobe.ahk
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Build Linux Standalone Binary
+        run: |
+          pip install pyinstaller
+          pyinstaller --onefile --name fadobe-linux-x86_64 linux/fadobe_linux.py
+          chmod +x dist/fadobe-linux-x86_64 linux/fadobe_linux.py
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-release
+          path: |
+            dist/fadobe-linux-x86_64
+            linux/fadobe_linux.py
+
+  build-python-pkg:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Build Python Wheel and Sdist
+        working-directory: python-cli
+        run: |
+          pip install build
+          python -m build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-package
+          path: python-cli/dist/*
+
+  publish-pypi:
+    needs: [build-python-pkg]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    environment:
+      name: pypi
+      url: https://pypi.org/p/fadobe
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: python-package
+          path: dist
+
+      - name: Publish package to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.7'
+
+      - name: Build Release APK
+        working-directory: android
+        run: gradle assembleRelease
+
+      - name: Sign APK for Direct Installation
+        run: |
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          "$BUILD_TOOLS/zipalign" -v -p 4 android/app/build/outputs/apk/release/app-release-unsigned.apk fadobe-aligned.apk
+          rm -f release.keystore
+          keytool -genkey -noprompt -v -keystore release.keystore -alias fadobe -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android -dname "CN=FAdobe,O=OpenSource,C=IR"
+          "$BUILD_TOOLS/apksigner" sign --ks release.keystore --ks-pass pass:android --key-pass pass:android --out fadobe-android.apk fadobe-aligned.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-release
+          path: fadobe-android.apk
+
+  create-release:
+    needs: [build-windows, build-linux, build-python-pkg, build-android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v1.0.0' }}
+          name: FAdobe ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v1.0.0' }}
+          files: |
+            artifacts/windows-release/*
+            artifacts/linux-release/*
+            artifacts/python-package/*
+            artifacts/android-release/*
+          body: |
+            ### دانلود نسخه‌های آماده FAdobe (تبدیل «ی» به «ي» در Adobe Connect)
+            - **Python (نصب سراسری با pip):** `pip install fadobe` یا دانلود فایل `.whl` و نصب با `pip install fadobe-*.whl`
+            - **Windows:** اجرای فایل `fadobe-windows.exe` (شورتکات `Ctrl+Shift+X`)
+            - **Linux (X11 / Wayland):** اتصال فایل `fadobe-linux-x86_64` به شورتکات `Ctrl+Shift+X` در تنظیمات کیبورد سیستم
+            - **Android:** نصب `fadobe-android.apk` و استفاده از گزینه **«تبدیل ی / ي»** در منوی انتخاب متن
