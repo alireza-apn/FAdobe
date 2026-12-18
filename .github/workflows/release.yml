@@ -32,12 +32,27 @@ jobs:
 
           if (!(Test-Path $compiler)) {
             New-Item -ItemType Directory -Force -Path $compilerDir | Out-Null
-            Invoke-WebRequest -Uri "https://github.com/AutoHotkey/Ahk2Exe/releases/download/Ahk2Exe1.1.37.02a2/Ahk2Exe.exe" -OutFile $compiler
+            $release = Invoke-RestMethod -Uri "https://api.github.com/repos/AutoHotkey/Ahk2Exe/releases/latest" -Headers @{ "User-Agent" = "GitHubActions" }
+            $exeAsset = $release.assets | Where-Object { $_.name -eq "Ahk2Exe.exe" } | Select-Object -First 1
+
+            if ($exeAsset) {
+              Invoke-WebRequest -Uri $exeAsset.browser_download_url -OutFile $compiler
+            } else {
+              $zipAsset = $release.assets | Where-Object { $_.name -like "*.zip" } | Select-Object -First 1
+              if (!$zipAsset) { throw "No Ahk2Exe asset found in latest release." }
+              $zipPath = "$env:TEMP\Ahk2Exe.zip"
+              Invoke-WebRequest -Uri $zipAsset.browser_download_url -OutFile $zipPath
+              Expand-Archive -Path $zipPath -DestinationPath $compilerDir -Force
+            }
+          }
+
+          if (!(Test-Path $compiler)) {
+            throw "Ahk2Exe.exe still not found at $compiler"
           }
 
           & $compiler /in "windows\fadobe.ahk" /out "fadobe-windows.exe" /base $baseExe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
+          
       - uses: actions/upload-artifact@v4
         with:
           name: windows-release
