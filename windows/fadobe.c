@@ -241,7 +241,7 @@ static void show_tray_menu(HWND hwnd) {
     AppendMenuW(hMenu, MF_STRING, ID_TRAY_TOGGLE,
                 g_enabled ? L"Disable (Ctrl+Shift+X)" : L"Enable (Ctrl+Shift+X)");
     AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(hMenu, MF_STRING | MF_GRAYED, 0, L"Developed with \uD83E\uDD0D by Alireza_apn");
+    AppendMenuW(hMenu, MF_STRING | MF_GRAYED, 0, L"Developed with \U0001F90D by Alireza_apn");
     AppendMenuW(hMenu, MF_STRING, ID_TRAY_ABOUT, L"About FAdobe");
     AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
     AppendMenuW(hMenu, MF_STRING, ID_TRAY_EXIT, L"Exit FAdobe");
@@ -283,7 +283,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                         L"FAdobe v2.0.1\n"
                         L"Persian Yeh (\u06CC) <-> Arabic Yeh (\u064A) converter\n"
                         L"Shortcut: Ctrl + Shift + X\n\n"
-                        L"Developed with \uD83E\uDD0D by Alireza_apn",
+                        L"Developed with \U0001F90D by Alireza_apn",
                         L"About FAdobe",
                         MB_OK | MB_ICONINFORMATION
                     );
