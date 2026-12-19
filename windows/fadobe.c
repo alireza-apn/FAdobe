@@ -1,9 +1,12 @@
 /*
- * FAdobe v2.1.1 - Windows Native Utility (Win32 C)
+ * FAdobe v2.1.2 - Windows Native Utility (Win32 C)
  * Global Ctrl+Shift+X converter: Persian Yeh (U+06CC) <-> Arabic Yeh (U+064A)
  *
- * Uses a low-level keyboard hook (WH_KEYBOARD_LL) so it triggers reliably on
- * both English and Persian keyboard layouts without RegisterHotKey conflicts.
+ * Architecture:
+ *   - Main thread runs WH_KEYBOARD_LL + Tray UI with ZERO blocking calls so
+ *     Windows never hits LowLevelHooksTimeout or drops the hook.
+ *   - Actual copy / convert / paste runs on a short-lived worker thread with
+ *     hardware scan codes, clipboard retry, and automatic Ctrl+C retry.
  *
  * Build (MinGW-w64):
  *   windres resource.rc -O coff -o resource.o
@@ -95,7 +98,7 @@ static void release_modifier_keys(void) {
 }
 
 static bool open_clipboard_retry(HWND hwnd) {
-    for (int i = 0; i < 15; ++i) {
+    for (int i = 0; i < 20; ++i) {
         if (OpenClipboard(hwnd)) {
             return true;
         }
@@ -160,15 +163,6 @@ static bool clipboard_set_text(HWND hwnd, const wchar_t *text) {
     return true;
 }
 
-static bool clipboard_clear(HWND hwnd) {
-    if (!open_clipboard_retry(hwnd)) {
-        return false;
-    }
-    EmptyClipboard();
-    CloseClipboard();
-    return true;
-}
-
 /* Returns true if any character was changed. */
 static bool convert_yeh_utf16(wchar_t *text) {
     bool has_persian = false;
@@ -199,12 +193,14 @@ static bool convert_yeh_utf16(wchar_t *text) {
     return true;
 }
 
-static void handle_convert_hotkey(HWND hwnd) {
-    /* Wait briefly for physical Ctrl/Shift/X release so target app sees clean Ctrl+C */
-    for (int i = 0; i < 30; ++i) {
-        bool ctrl_down  = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
-        bool shift_down = (GetAsyncKeyState(VK_SHIFT)   & 0x8000) != 0;
-        bool x_down     = (GetAsyncKeyState('X')        & 0x8000) != 0;
+static DWORD WINAPI convert_worker_thread(LPVOID lpParam) {
+    HWND hwnd = (HWND)lpParam;
+
+    /* Wait up to 750ms for user to physically release Ctrl / Shift / X */
+    for (int i = 0; i < 50; ++i) {
+        bool ctrl_down  = ((GetAsyncKeyState(VK_LCONTROL) | GetAsyncKeyState(VK_RCONTROL) | GetAsyncKeyState(VK_CONTROL)) & 0x8000) != 0;
+        bool shift_down = ((GetAsyncKeyState(VK_LSHIFT)   | GetAsyncKeyState(VK_RSHIFT)   | GetAsyncKeyState(VK_SHIFT))   & 0x8000) != 0;
+        bool x_down     = (GetAsyncKeyState('X') & 0x8000) != 0;
         if (!ctrl_down && !shift_down && !x_down) {
             break;
         }
@@ -212,44 +208,50 @@ static void handle_convert_hotkey(HWND hwnd) {
     }
 
     release_modifier_keys();
-    Sleep(25);
+    Sleep(30);
 
     wchar_t *backup = clipboard_get_text(hwnd);
-    clipboard_clear(hwnd);
-    DWORD seq_before = GetClipboardSequenceNumber();
 
-    Sleep(25);
-    send_ctrl_key('C');
-
-    /* Wait up to 600ms for target app to populate clipboard */
+    /* Try Ctrl+C up to 2 times without clearing clipboard first; sequence number detects copy */
     bool updated = false;
-    for (int i = 0; i < 60; ++i) {
-        Sleep(10);
-        if (GetClipboardSequenceNumber() != seq_before) {
-            updated = true;
-            break;
+    for (int attempt = 0; attempt < 2 && !updated; ++attempt) {
+        if (attempt > 0) {
+            release_modifier_keys();
+            Sleep(30);
+        }
+        DWORD seq_before = GetClipboardSequenceNumber();
+        send_ctrl_key('C');
+
+        for (int i = 0; i < 30; ++i) {
+            Sleep(10);
+            if (GetClipboardSequenceNumber() != seq_before) {
+                updated = true;
+                break;
+            }
         }
     }
 
-    wchar_t *selected = updated ? clipboard_get_text(hwnd) : NULL;
-    if (selected != NULL && selected[0] != L'\0' && convert_yeh_utf16(selected)) {
-        if (clipboard_set_text(hwnd, selected)) {
-            Sleep(60);
-            send_ctrl_key('V');
-            Sleep(250);
+    if (updated) {
+        Sleep(20);
+        wchar_t *selected = clipboard_get_text(hwnd);
+        if (selected != NULL && selected[0] != L'\0' && convert_yeh_utf16(selected)) {
+            if (clipboard_set_text(hwnd, selected)) {
+                Sleep(50);
+                release_modifier_keys();
+                send_ctrl_key('V');
+                Sleep(240);
+            }
+        }
+        free(selected);
+
+        if (backup != NULL) {
+            clipboard_set_text(hwnd, backup);
         }
     }
 
-    free(selected);
-
-    if (backup != NULL) {
-        clipboard_set_text(hwnd, backup);
-        free(backup);
-    } else {
-        clipboard_clear(hwnd);
-    }
-
+    free(backup);
     InterlockedExchange(&g_busy, 0);
+    return 0;
 }
 
 static void convert_clipboard_directly(HWND hwnd) {
@@ -261,19 +263,21 @@ static void convert_clipboard_directly(HWND hwnd) {
 }
 
 static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
-    if (nCode == HC_ACTION && (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN)) {
+    if (nCode == HC_ACTION) {
         const KBDLLHOOKSTRUCT *pkb = (const KBDLLHOOKSTRUCT *)lParam;
         if ((pkb->flags & LLKHF_INJECTED) == 0 && InterlockedCompareExchange(&g_enabled, 1, 1) == 1) {
             bool is_x = (pkb->vkCode == 'X') || (pkb->scanCode == SCANCODE_X);
             if (is_x) {
-                bool ctrl_down  = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
-                bool shift_down = (GetAsyncKeyState(VK_SHIFT)   & 0x8000) != 0;
-                bool alt_down   = (GetAsyncKeyState(VK_MENU)    & 0x8000) != 0;
+                bool ctrl_down  = ((GetAsyncKeyState(VK_LCONTROL) | GetAsyncKeyState(VK_RCONTROL)) & 0x8000) != 0;
+                bool shift_down = ((GetAsyncKeyState(VK_LSHIFT)   | GetAsyncKeyState(VK_RSHIFT))   & 0x8000) != 0;
+                bool alt_down   = ((GetAsyncKeyState(VK_LMENU)    | GetAsyncKeyState(VK_RMENU))    & 0x8000) != 0;
                 if (ctrl_down && shift_down && !alt_down) {
-                    if (InterlockedCompareExchange(&g_busy, 1, 0) == 0) {
-                        PostMessageW(g_hwnd, WM_APP_CONVERT, 0, 0);
+                    if (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN) {
+                        if (InterlockedCompareExchange(&g_busy, 1, 0) == 0) {
+                            PostMessageW(g_hwnd, WM_APP_CONVERT, 0, 0);
+                        }
                     }
-                    return 1; /* Swallow X so active app does not react to Ctrl+Shift+X */
+                    return 1; /* Swallow both X keydown and keyup while Ctrl+Shift is held */
                 }
             }
         }
@@ -318,9 +322,15 @@ static void show_tray_menu(HWND hwnd) {
 
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
-        case WM_APP_CONVERT:
-            handle_convert_hotkey(hwnd);
+        case WM_APP_CONVERT: {
+            HANDLE hThread = CreateThread(NULL, 0, convert_worker_thread, hwnd, 0, NULL);
+            if (hThread != NULL) {
+                CloseHandle(hThread);
+            } else {
+                InterlockedExchange(&g_busy, 0);
+            }
             return 0;
+        }
 
         case WM_TRAYICON:
             if (lParam == WM_RBUTTONUP || lParam == WM_CONTEXTMENU) {
@@ -346,7 +356,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 case ID_TRAY_ABOUT:
                     MessageBoxW(
                         hwnd,
-                        L"FAdobe v2.1.1\n"
+                        L"FAdobe v2.1.2\n"
                         L"Persian Yeh (\u06CC) <-> Arabic Yeh (\u064A) converter\n"
                         L"Shortcut: Ctrl + Shift + X\n\n"
                         L"Developed with \U0001F90D by Alireza_apn",
