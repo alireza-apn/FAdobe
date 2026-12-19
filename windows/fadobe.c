@@ -1,5 +1,5 @@
 /*
- * FAdobe v2.1.0 - Windows Native Utility (Win32 C)
+ * FAdobe v2.1.1 - Windows Native Utility (Win32 C)
  * Global Ctrl+Shift+X converter: Persian Yeh (U+06CC) <-> Arabic Yeh (U+064A)
  *
  * Uses a low-level keyboard hook (WH_KEYBOARD_LL) so it triggers reliably on
@@ -346,7 +346,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 case ID_TRAY_ABOUT:
                     MessageBoxW(
                         hwnd,
-                        L"FAdobe v2.1.0\n"
+                        L"FAdobe v2.1.1\n"
                         L"Persian Yeh (\u06CC) <-> Arabic Yeh (\u064A) converter\n"
                         L"Shortcut: Ctrl + Shift + X\n\n"
                         L"Developed with \U0001F90D by Alireza_apn",

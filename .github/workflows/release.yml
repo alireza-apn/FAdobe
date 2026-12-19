@@ -45,7 +45,7 @@ jobs:
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            VERSION="2.1.0"
+            VERSION="2.1.1"
           fi
 
           gcc -O2 -Wall -Wextra -Werror -o fadobe linux/fadobe_linux.c
@@ -75,11 +75,12 @@ jobs:
           Priority: optional
           Architecture: amd64
           Maintainer: Alireza_apn <https://github.com/alireza-apn/FAdobe>
-          Recommends: xclip, xdotool, wl-clipboard, wtype, libnotify-bin
+          Depends: wl-clipboard | xclip
+          Recommends: ydotool, xdotool, xclip, wl-clipboard, libnotify-bin
           Description: FAdobe - Persian/Arabic Yeh Converter for Adobe Connect
            Lightweight native C utility to convert Persian Yeh (U+06CC) to Arabic Yeh
-           (U+064A) and vice versa using Ctrl+Shift+X on X11 and Wayland.
-           Developed with white heart by Alireza_apn.
+           (U+064A) and vice versa using Ctrl+Shift+X on KDE Plasma, GNOME, and XFCE
+           (Wayland and X11). Developed with white heart by Alireza_apn.
           CTRL_EOF
 
           dpkg-deb --build --root-owner-group "$PKG_DIR" "fadobe-linux-amd64.deb"
@@ -140,8 +141,8 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v2.1.0' }}
-          name: FAdobe ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v2.1.0' }}
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v2.1.1' }}
+          name: FAdobe ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v2.1.1' }}
           files: |
             artifacts/windows-release/fadobe-windows.exe
             artifacts/linux-release/fadobe-linux-amd64.deb
@@ -149,7 +150,7 @@ jobs:
             artifacts/android-release/fadobe-android.apk
           body: |
             ### دانلود نسخه‌های آماده FAdobe
-            - **Windows:** اجرای فایل `fadobe-windows.exe` (دارای آیکون System Tray و میانبر `Ctrl+Shift+X` روی کیبورد فارسی و انگلیسی)
-            - **Linux (Ubuntu / Debian):** نصب آسان با `sudo apt install ./fadobe-linux-amd64.deb` و سپس بازکردن **FAdobe** از منوی برنامه‌ها (ثبت خودکار میانبر `Ctrl+Shift+X`)
-            - **Linux (سایر توزیع‌ها):** استخراج `fadobe-linux-x86_64.tar.gz` و اجرای `./install.sh`
+            - **Windows:** اجرای فایل `fadobe-windows.exe` (آیکون System Tray و میانبر `Ctrl+Shift+X` روی کیبورد فارسی و انگلیسی)
+            - **Linux (نصب خودکار برای KDE Plasma / GNOME / XFCE — Wayland و X11):** دانلود `fadobe-linux-x86_64.tar.gz`، استخراج و اجرای `./install.sh` (نصب خودکار پیش‌نیازها، `ydotool` برای Paste خودکار روی Wayland و ثبت خودکار `Ctrl+Shift+X`)
+            - **Linux (Ubuntu / Debian `.deb`):** `sudo apt install ./fadobe-linux-amd64.deb` و سپس اجرای `fadobe --setup`
             - **Android:** نصب `fadobe-android.apk` و استفاده از گزینه **«تبدیل ی / ي»** در منوی انتخاب متن

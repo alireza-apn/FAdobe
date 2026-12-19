@@ -1,12 +1,10 @@
 /*
- * FAdobe v2.1.0 - Linux Native Utility (Portable C11)
- * Supports X11 & Wayland with automatic fallback, desktop notifications,
- * and automatic GNOME/XFCE shortcut registration (--setup).
- *
+ * FAdobe v2.1.1 - Linux Native Utility (Portable C11)
+ * Supports KDE Plasma (5 & 6), GNOME, XFCE on both Wayland and X11.
  * Converts Persian Yeh (U+06CC / 0xDB 0x8C) <-> Arabic Yeh (U+064A / 0xD9 0x8A).
  *
  * Build:
- *   gcc -O2 -Wall -Wextra -o fadobe linux/fadobe_linux.c
+ *   gcc -O2 -Wall -Wextra -Werror -o fadobe linux/fadobe_linux.c
  */
 
 #define _POSIX_C_SOURCE 200809L
@@ -23,7 +21,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define FADOBE_VERSION "2.1.0"
+#define FADOBE_VERSION "2.1.1"
 
 /* UTF-8 byte sequences (both are 2 bytes, so conversion is safely in-place) */
 #define PERSIAN_YEH_B0 0xDB
@@ -274,6 +272,24 @@ static void sleep_ms(long ms) {
     nanosleep(&ts, NULL);
 }
 
+/* ydotool evdev keycodes: LeftCtrl=29, LeftShift=42, RightShift=54, C=46, V=47 */
+static bool ydotool_send_ctrl_c(void) {
+    if (!command_exists("ydotool")) {
+        return false;
+    }
+    /* Release Shift first, then press Ctrl+C */
+    char *cmd[] = { "ydotool", "key", "42:0", "54:0", "29:1", "46:1", "46:0", "29:0", NULL };
+    return run_simple(cmd);
+}
+
+static bool ydotool_send_ctrl_v(void) {
+    if (!command_exists("ydotool")) {
+        return false;
+    }
+    char *cmd[] = { "ydotool", "key", "42:0", "54:0", "29:1", "47:1", "47:0", "29:0", NULL };
+    return run_simple(cmd);
+}
+
 static int run_clipboard_only(void) {
     if (is_wayland()) {
         if (!command_exists("wl-paste") || !command_exists("wl-copy")) {
@@ -317,28 +333,47 @@ static int run_wayland(void) {
         return 1;
     }
 
-    sleep_ms(120);
+    /* Give user a brief moment to release Ctrl+Shift+X */
+    sleep_ms(160);
 
-    /* Try primary selection first; fall back to normal clipboard if primary is empty */
+    /* Backup current clipboard */
+    char *clip_read_cmd[] = { "wl-paste", "--no-newline", NULL };
+    size_t backup_len = 0;
+    int backup_rc = 0;
+    unsigned char *backup = run_capture(clip_read_cmd, &backup_len, &backup_rc);
+    bool has_backup = (backup != NULL && backup_rc == 0);
+
+    /* Try primary selection first */
     char *primary_cmd[] = { "wl-paste", "--primary", "--no-newline", NULL };
     size_t len = 0;
     int rc = 0;
     unsigned char *selected = run_capture(primary_cmd, &len, &rc);
-    bool from_primary = (selected != NULL && rc == 0 && len > 0);
+    bool have_text = (selected != NULL && rc == 0 && len > 0);
 
-    if (!from_primary) {
+    /* If primary is empty, try ydotool Ctrl+C (works on KDE Plasma & GNOME Wayland!) */
+    if (!have_text) {
         free(selected);
-        char *clip_cmd[] = { "wl-paste", "--no-newline", NULL };
-        selected = run_capture(clip_cmd, &len, &rc);
+        selected = NULL;
+        if (ydotool_send_ctrl_c()) {
+            sleep_ms(130);
+            selected = run_capture(clip_read_cmd, &len, &rc);
+            have_text = (selected != NULL && rc == 0 && len > 0);
+        }
     }
 
-    if (!selected || rc != 0 || len == 0) {
-        free(selected);
-        return 0;
+    /* Final fallback: convert existing clipboard content */
+    if (!have_text && has_backup && backup_len > 0) {
+        selected = (unsigned char *)malloc(backup_len + 1);
+        if (selected) {
+            memcpy(selected, backup, backup_len + 1);
+            len = backup_len;
+            have_text = true;
+        }
     }
 
-    if (!convert_yeh_utf8(selected, len)) {
+    if (!have_text || !selected || !convert_yeh_utf8(selected, len)) {
         free(selected);
+        free(backup);
         return 0;
     }
 
@@ -346,21 +381,30 @@ static int run_wayland(void) {
     if (!run_feed(copy_cmd, selected, len)) {
         fprintf(stderr, "Error: wl-copy failed.\n");
         free(selected);
+        free(backup);
         return 1;
     }
     free(selected);
 
-    /* Attempt auto-paste with wtype (wlroots) if available */
-    bool pasted = false;
-    if (command_exists("wtype")) {
-        sleep_ms(60);
+    /* Auto-paste: try ydotool first (KDE Plasma / GNOME / all Wayland), then wtype (wlroots) */
+    sleep_ms(70);
+    bool pasted = ydotool_send_ctrl_v();
+    if (!pasted && command_exists("wtype")) {
         char *wtype_cmd[] = { "wtype", "-M", "ctrl", "-k", "v", "-m", "ctrl", NULL };
         pasted = run_simple(wtype_cmd);
     }
 
-    if (!pasted) {
+    if (pasted) {
+        if (has_backup) {
+            sleep_ms(260);
+            run_feed(copy_cmd, backup, backup_len);
+        }
+    } else {
+        /* Keep converted text in clipboard and notify user */
         notify_user("FAdobe", "متن تبدیل و در کلیپ‌بورد کپی شد (Ctrl+V بزنید)");
     }
+
+    free(backup);
     return 0;
 }
 
@@ -371,7 +415,6 @@ static int run_x11(void) {
         return 1;
     }
 
-    /* Wait briefly for shortcut modifier keys (Ctrl+Shift+X) to be released */
     sleep_ms(140);
 
     char *backup_cmd[] = { "xclip", "-o", "-selection", "clipboard", NULL };
@@ -380,13 +423,11 @@ static int run_x11(void) {
     unsigned char *backup = run_capture(backup_cmd, &backup_len, &backup_rc);
     bool has_backup = (backup != NULL && backup_rc == 0);
 
-    /* Try primary selection first */
     char *primary_cmd[] = { "xclip", "-o", "-selection", "primary", NULL };
     size_t len = 0;
     int rc = 0;
     unsigned char *selected = run_capture(primary_cmd, &len, &rc);
 
-    /* Fallback: if primary is empty (e.g. Ctrl+A in browser/Electron), send Ctrl+C */
     if (!selected || rc != 0 || len == 0) {
         free(selected);
         selected = NULL;
@@ -432,6 +473,96 @@ static int run_x11(void) {
     return 0;
 }
 
+static bool setup_kde_shortcut(const char *cmd_str) {
+    const char *kwrite = NULL;
+    bool is_plasma6 = false;
+
+    if (command_exists("kwriteconfig6")) {
+        kwrite = "kwriteconfig6";
+        is_plasma6 = true;
+    } else if (command_exists("kwriteconfig5")) {
+        kwrite = "kwriteconfig5";
+        is_plasma6 = false;
+    } else {
+        return false;
+    }
+
+    const char *home = getenv("HOME");
+    if (!home || home[0] == '\0') {
+        return false;
+    }
+
+    /* Ensure ~/.local/share/applications exists */
+    char dir1[1024], dir2[1024], dir3[1024], desktop_path[1200];
+    snprintf(dir1, sizeof(dir1), "%s/.local", home);
+    snprintf(dir2, sizeof(dir2), "%s/.local/share", home);
+    snprintf(dir3, sizeof(dir3), "%s/.local/share/applications", home);
+    mkdir(dir1, 0755);
+    mkdir(dir2, 0755);
+    mkdir(dir3, 0755);
+
+    snprintf(desktop_path, sizeof(desktop_path), "%s/fadobe-convert.desktop", dir3);
+    FILE *f = fopen(desktop_path, "w");
+    if (!f) {
+        return false;
+    }
+    fprintf(f,
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        "Name=FAdobe Convert Yeh\n"
+        "Comment=Convert Persian Yeh <-> Arabic Yeh\n"
+        "Exec=%s\n"
+        "Icon=fadobe\n"
+        "NoDisplay=true\n"
+        "Terminal=false\n"
+        "X-KDE-GlobalAccel-CommandShortcut=true\n",
+        cmd_str
+    );
+    fclose(f);
+
+    char *w1[] = {
+        (char *)kwrite, "--file", "kglobalshortcutsrc",
+        "--group", "fadobe-convert.desktop",
+        "--key", "_k_friendly_name", "FAdobe Convert Yeh", NULL
+    };
+    char *w2[] = {
+        (char *)kwrite, "--file", "kglobalshortcutsrc",
+        "--group", "fadobe-convert.desktop",
+        "--key", "_launch", "Ctrl+Shift+X,none,FAdobe Convert Yeh", NULL
+    };
+    run_simple(w1);
+    run_simple(w2);
+
+    /* Reload KDE global shortcuts daemon */
+    if (is_plasma6 && command_exists("systemctl")) {
+        char *reload[] = { "systemctl", "--user", "restart", "plasma-kglobalaccel.service", NULL };
+        run_simple(reload);
+    } else if (command_exists("kquitapp5")) {
+        char *quit[] = { "kquitapp5", "kglobalaccel", NULL };
+        run_simple(quit);
+        sleep_ms(500);
+        if (command_exists("kglobalaccel5")) {
+            pid_t pid = fork();
+            if (pid == 0) {
+                int devnull = open("/dev/null", O_WRONLY);
+                if (devnull >= 0) {
+                    dup2(devnull, STDOUT_FILENO);
+                    dup2(devnull, STDERR_FILENO);
+                    close(devnull);
+                }
+                char *start[] = { "kglobalaccel5", NULL };
+                execvp(start[0], start);
+                _exit(127);
+            }
+        }
+    }
+
+    printf("FAdobe shortcut (Ctrl+Shift+X) configured for KDE Plasma!\n");
+    printf("Developed with 🤍 by Alireza_apn\n");
+    notify_user("FAdobe فعال شد", "میانبر Ctrl+Shift+X در KDE Plasma ثبت شد.\nDeveloped with 🤍 by Alireza_apn");
+    return true;
+}
+
 static int setup_desktop_shortcut(void) {
     char exe_path[1024];
     ssize_t n = readlink("/proc/self/exe", exe_path, sizeof(exe_path) - 1);
@@ -445,6 +576,17 @@ static int setup_desktop_shortcut(void) {
     char cmd_str[1200];
     snprintf(cmd_str, sizeof(cmd_str), "%s --once", exe_path);
 
+    const char *desktop = getenv("XDG_CURRENT_DESKTOP");
+    bool is_kde = (desktop != NULL && (strstr(desktop, "KDE") != NULL || strstr(desktop, "Plasma") != NULL));
+
+    /* 1. KDE Plasma (5 & 6) */
+    if (is_kde || command_exists("kwriteconfig6") || command_exists("kwriteconfig5")) {
+        if (setup_kde_shortcut(cmd_str)) {
+            return 0;
+        }
+    }
+
+    /* 2. GNOME */
     if (command_exists("gsettings")) {
         const char *schema = "org.gnome.settings-daemon.plugins.media-keys";
         const char *kb_path = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/fadobe/";
@@ -492,12 +634,13 @@ static int setup_desktop_shortcut(void) {
             free(existing);
             printf("FAdobe shortcut (Ctrl+Shift+X) configured for GNOME!\n");
             printf("Developed with 🤍 by Alireza_apn\n");
-            notify_user("FAdobe فعال شد", "میانبر Ctrl+Shift+X با موفقیت ثبت شد.\nDeveloped with 🤍 by Alireza_apn");
+            notify_user("FAdobe فعال شد", "میانبر Ctrl+Shift+X در GNOME ثبت شد.\nDeveloped with 🤍 by Alireza_apn");
             return 0;
         }
         free(existing);
     }
 
+    /* 3. XFCE */
     if (command_exists("xfconf-query")) {
         char *xfce_cmd[] = {
             "xfconf-query", "-c", "xfce4-keyboard-shortcuts",
@@ -538,7 +681,7 @@ int main(int argc, char *argv[]) {
             printf("FAdobe %s - Convert Persian Yeh (U+06CC) <-> Arabic Yeh (U+064A)\n", FADOBE_VERSION);
             printf("Usage:\n");
             printf("  fadobe --once       Convert selected text once (use with Ctrl+Shift+X)\n");
-            printf("  fadobe --setup      Auto-configure Ctrl+Shift+X shortcut (GNOME/XFCE)\n");
+            printf("  fadobe --setup      Auto-configure Ctrl+Shift+X (KDE Plasma / GNOME / XFCE)\n");
             printf("  fadobe --clipboard  Convert text currently in clipboard\n");
             printf("  fadobe --about      Show version and author info\n");
             printf("Developed with 🤍 by Alireza_apn\n");

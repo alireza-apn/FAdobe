@@ -203,7 +203,7 @@ class MainActivity : Activity() {
 
         // About & Version footer
         val versionView = TextView(this).apply {
-            text = "نسخه ۲.۱.۰"
+            text = "نسخه ۲.۱.۱"
             setTextColor(Color.parseColor("#64748B"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             gravity = Gravity.CENTER
