@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=FAdobe
+Comment=Convert Persian Yeh (ی) <-> Arabic Yeh (ي) for Adobe Connect
+Exec=fadobe-linux-x86_64
+Icon=fadobe
+Terminal=false
+Categories=Utility;

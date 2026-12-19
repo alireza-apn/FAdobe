@@ -1,0 +1,116 @@
+name: Build and Release FAdobe
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compile Windows Native C Binary with Icon
+        shell: pwsh
+        run: |
+          if (!(Get-Command gcc -ErrorAction SilentlyContinue) -or !(Get-Command windres -ErrorAction SilentlyContinue)) {
+            choco install mingw -y
+            $env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path", "User")
+          }
+          Push-Location windows
+          windres resource.rc -O coff -o resource.o
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gcc -O2 -Wall -Wextra -mwindows -municode -o ..\fadobe-windows.exe fadobe.c resource.o
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: |
+            fadobe-windows.exe
+            windows/fadobe.ico
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compile Linux Native C Binary
+        run: |
+          gcc -O2 -Wall -Wextra -o fadobe-linux-x86_64 linux/fadobe_linux.c
+          strip fadobe-linux-x86_64
+          chmod +x fadobe-linux-x86_64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-release
+          path: |
+            fadobe-linux-x86_64
+            linux/fadobe.desktop
+            linux/fadobe.png
+            linux/icons/*.png
+
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: '8.7'
+
+      - name: Build Release APK
+        working-directory: android
+        run: gradle assembleRelease
+
+      - name: Sign APK for Direct Installation
+        run: |
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          "$BUILD_TOOLS/zipalign" -v -p 4 android/app/build/outputs/apk/release/app-release-unsigned.apk fadobe-aligned.apk
+          rm -f release.keystore
+          keytool -genkey -noprompt -v -keystore release.keystore -alias fadobe -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android -dname "CN=FAdobe,O=OpenSource,C=IR"
+          "$BUILD_TOOLS/apksigner" sign --ks release.keystore --ks-pass pass:android --key-pass pass:android --out fadobe-android.apk fadobe-aligned.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-release
+          path: fadobe-android.apk
+
+  create-release:
+    needs: [build-windows, build-linux, build-android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v2.0.0' }}
+          name: FAdobe ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v2.0.0' }}
+          files: |
+            artifacts/windows-release/fadobe-windows.exe
+            artifacts/linux-release/fadobe-linux-x86_64
+            artifacts/linux-release/fadobe.desktop
+            artifacts/linux-release/fadobe.png
+            artifacts/android-release/fadobe-android.apk
+          body: |
+            ### دانلود نسخه‌های آماده FAdobe (بازنویسی کامل با C + اپلیکیشن اندروید)
+            - **Windows:** اجرای فایل سبک `fadobe-windows.exe` (دارای آیکون System Tray و میانبر `Ctrl+Shift+X`)
+            - **Linux (X11 / Wayland):** اتصال فایل `fadobe-linux-x86_64` به شورتکات `Ctrl+Shift+X` در تنظیمات کیبورد سیستم
+            - **Android:** نصب `fadobe-android.apk`، فعال‌سازی گزینه داخل اپ **FAdobe** و استفاده از **«تبدیل ی / ي»** در منوی انتخاب متن
