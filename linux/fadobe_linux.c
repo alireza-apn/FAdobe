@@ -1,5 +1,5 @@
 /*
- * FAdobe v2.0.0 - Linux Native Utility (Portable C11)
+ * FAdobe v2.0.1 - Linux Native Utility (Portable C11)
  * One-shot converter for X11 & Wayland custom keyboard shortcuts.
  * Converts Persian Yeh (U+06CC / 0xDB 0x8C) <-> Arabic Yeh (U+064A / 0xD9 0x8A).
  *
@@ -21,7 +21,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define FADOBE_VERSION "2.0.0"
+#define FADOBE_VERSION "2.0.1"
 
 /* UTF-8 byte sequences (both are 2 bytes, so conversion is safely in-place) */
 #define PERSIAN_YEH_B0 0xDB
@@ -350,14 +350,19 @@ static int run_x11(void) {
 
 int main(int argc, char *argv[]) {
     if (argc > 1) {
+        if (strcmp(argv[1], "--about") == 0) {
+            printf("FAdobe %s\nDeveloped with 🤍 by Alireza_apn\n", FADOBE_VERSION);
+            return 0;
+        }
         if (strcmp(argv[1], "--version") == 0 || strcmp(argv[1], "-v") == 0) {
-            printf("FAdobe %s\n", FADOBE_VERSION);
+            printf("FAdobe %s\nDeveloped with 🤍 by Alireza_apn\n", FADOBE_VERSION);
             return 0;
         }
         if (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0) {
             printf("FAdobe %s - Convert Persian Yeh (U+06CC) <-> Arabic Yeh (U+064A)\n", FADOBE_VERSION);
-            printf("Usage: fadobe-linux-x86_64 [--version | --help]\n");
+            printf("Usage: fadobe-linux-x86_64 [--version | --about | --help]\n");
             printf("Bind this binary to Ctrl+Shift+X in your desktop keyboard shortcuts.\n");
+            printf("Developed with 🤍 by Alireza_apn\n");
             return 0;
         }
     }

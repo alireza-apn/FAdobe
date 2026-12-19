@@ -1,5 +1,5 @@
 /*
- * FAdobe v2.0.0 - Windows Native Utility (Win32 C)
+ * FAdobe v2.0.1 - Windows Native Utility (Win32 C)
  * Global Ctrl+Shift+X converter: Persian Yeh (U+06CC) <-> Arabic Yeh (U+064A)
  *
  * Build (MinGW-w64):
@@ -24,7 +24,8 @@
 #define ID_HOTKEY_CONVERT 1
 #define WM_TRAYICON       (WM_APP + 1)
 #define ID_TRAY_TOGGLE    1001
-#define ID_TRAY_EXIT      1002
+#define ID_TRAY_ABOUT     1002
+#define ID_TRAY_EXIT      1003
 
 #define PERSIAN_YEH ((wchar_t)0x06CC)
 #define ARABIC_YEH  ((wchar_t)0x064A)
@@ -240,6 +241,9 @@ static void show_tray_menu(HWND hwnd) {
     AppendMenuW(hMenu, MF_STRING, ID_TRAY_TOGGLE,
                 g_enabled ? L"Disable (Ctrl+Shift+X)" : L"Enable (Ctrl+Shift+X)");
     AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(hMenu, MF_STRING | MF_GRAYED, 0, L"Developed with \uD83E\uDD0D by Alireza_apn");
+    AppendMenuW(hMenu, MF_STRING, ID_TRAY_ABOUT, L"About FAdobe");
+    AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
     AppendMenuW(hMenu, MF_STRING, ID_TRAY_EXIT, L"Exit FAdobe");
 
     POINT pt;
@@ -272,6 +276,17 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                 case ID_TRAY_TOGGLE:
                     g_enabled = !g_enabled;
                     update_tray_tooltip();
+                    break;
+                case ID_TRAY_ABOUT:
+                    MessageBoxW(
+                        hwnd,
+                        L"FAdobe v2.0.1\n"
+                        L"Persian Yeh (\u06CC) <-> Arabic Yeh (\u064A) converter\n"
+                        L"Shortcut: Ctrl + Shift + X\n\n"
+                        L"Developed with \uD83E\uDD0D by Alireza_apn",
+                        L"About FAdobe",
+                        MB_OK | MB_ICONINFORMATION
+                    );
                     break;
                 case ID_TRAY_EXIT:
                     DestroyWindow(hwnd);
