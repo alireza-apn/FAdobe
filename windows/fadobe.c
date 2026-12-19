@@ -1,6 +1,9 @@
 /*
- * FAdobe v2.0.1 - Windows Native Utility (Win32 C)
+ * FAdobe v2.1.0 - Windows Native Utility (Win32 C)
  * Global Ctrl+Shift+X converter: Persian Yeh (U+06CC) <-> Arabic Yeh (U+064A)
+ *
+ * Uses a low-level keyboard hook (WH_KEYBOARD_LL) so it triggers reliably on
+ * both English and Persian keyboard layouts without RegisterHotKey conflicts.
  *
  * Build (MinGW-w64):
  *   windres resource.rc -O coff -o resource.o
@@ -20,63 +23,90 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define IDI_APPICON       101
-#define ID_HOTKEY_CONVERT 1
-#define WM_TRAYICON       (WM_APP + 1)
-#define ID_TRAY_TOGGLE    1001
-#define ID_TRAY_ABOUT     1002
-#define ID_TRAY_EXIT      1003
+#define IDI_APPICON        101
+#define WM_TRAYICON        (WM_APP + 1)
+#define WM_APP_CONVERT     (WM_APP + 2)
 
-#define PERSIAN_YEH ((wchar_t)0x06CC)
-#define ARABIC_YEH  ((wchar_t)0x064A)
+#define ID_TRAY_CONVERT    1001
+#define ID_TRAY_TOGGLE     1002
+#define ID_TRAY_ABOUT      1003
+#define ID_TRAY_EXIT       1004
+
+#define PERSIAN_YEH        ((wchar_t)0x06CC)
+#define ARABIC_YEH         ((wchar_t)0x064A)
+#define SCANCODE_X         0x2D
 
 static const wchar_t *CLASS_NAME = L"FAdobeHiddenWindowClass";
+static HWND g_hwnd = NULL;
+static HHOOK g_kbd_hook = NULL;
 static NOTIFYICONDATAW g_nid;
-static bool g_enabled = true;
+static volatile LONG g_enabled = 1;
+static volatile LONG g_busy = 0;
+
+static void send_key_event(WORD vk, bool key_up) {
+    INPUT input;
+    ZeroMemory(&input, sizeof(input));
+    input.type = INPUT_KEYBOARD;
+    input.ki.wVk = vk;
+    input.ki.wScan = (WORD)MapVirtualKeyW(vk, MAPVK_VK_TO_VSC);
+    input.ki.dwFlags = key_up ? KEYEVENTF_KEYUP : 0;
+    SendInput(1, &input, sizeof(INPUT));
+}
 
 static void send_ctrl_key(WORD vk) {
     INPUT inputs[4];
     ZeroMemory(inputs, sizeof(inputs));
 
+    WORD sc_ctrl = (WORD)MapVirtualKeyW(VK_CONTROL, MAPVK_VK_TO_VSC);
+    WORD sc_key  = (WORD)MapVirtualKeyW(vk, MAPVK_VK_TO_VSC);
+
     inputs[0].type = INPUT_KEYBOARD;
     inputs[0].ki.wVk = VK_CONTROL;
+    inputs[0].ki.wScan = sc_ctrl;
 
     inputs[1].type = INPUT_KEYBOARD;
     inputs[1].ki.wVk = vk;
+    inputs[1].ki.wScan = sc_key;
 
     inputs[2].type = INPUT_KEYBOARD;
     inputs[2].ki.wVk = vk;
+    inputs[2].ki.wScan = sc_key;
     inputs[2].ki.dwFlags = KEYEVENTF_KEYUP;
 
     inputs[3].type = INPUT_KEYBOARD;
     inputs[3].ki.wVk = VK_CONTROL;
+    inputs[3].ki.wScan = sc_ctrl;
     inputs[3].ki.dwFlags = KEYEVENTF_KEYUP;
 
     SendInput(4, inputs, sizeof(INPUT));
 }
 
 static void release_modifier_keys(void) {
-    INPUT inputs[6];
-    int count = 0;
-    WORD keys[] = { VK_LSHIFT, VK_RSHIFT, VK_SHIFT, VK_LCONTROL, VK_RCONTROL, VK_CONTROL };
-
-    ZeroMemory(inputs, sizeof(inputs));
-    for (int i = 0; i < 6; ++i) {
+    WORD keys[] = {
+        VK_LSHIFT, VK_RSHIFT, VK_SHIFT,
+        VK_LCONTROL, VK_RCONTROL, VK_CONTROL,
+        VK_LMENU, VK_RMENU, VK_MENU
+    };
+    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); ++i) {
         if (GetAsyncKeyState(keys[i]) & 0x8000) {
-            inputs[count].type = INPUT_KEYBOARD;
-            inputs[count].ki.wVk = keys[i];
-            inputs[count].ki.dwFlags = KEYEVENTF_KEYUP;
-            count++;
+            send_key_event(keys[i], true);
         }
     }
-    if (count > 0) {
-        SendInput((UINT)count, inputs, sizeof(INPUT));
+}
+
+static bool open_clipboard_retry(HWND hwnd) {
+    for (int i = 0; i < 15; ++i) {
+        if (OpenClipboard(hwnd)) {
+            return true;
+        }
+        Sleep(15);
     }
+    return false;
 }
 
 static wchar_t *clipboard_get_text(HWND hwnd) {
     wchar_t *result = NULL;
-    if (!OpenClipboard(hwnd)) {
+    if (!open_clipboard_retry(hwnd)) {
         return NULL;
     }
 
@@ -98,7 +128,7 @@ static wchar_t *clipboard_get_text(HWND hwnd) {
 }
 
 static bool clipboard_set_text(HWND hwnd, const wchar_t *text) {
-    if (!OpenClipboard(hwnd)) {
+    if (!open_clipboard_retry(hwnd)) {
         return false;
     }
 
@@ -131,7 +161,7 @@ static bool clipboard_set_text(HWND hwnd, const wchar_t *text) {
 }
 
 static bool clipboard_clear(HWND hwnd) {
-    if (!OpenClipboard(hwnd)) {
+    if (!open_clipboard_retry(hwnd)) {
         return false;
     }
     EmptyClipboard();
@@ -170,32 +200,30 @@ static bool convert_yeh_utf16(wchar_t *text) {
 }
 
 static void handle_convert_hotkey(HWND hwnd) {
-    if (!g_enabled) {
-        return;
-    }
-
-    /* Wait briefly for Shift / X to be physically released */
-    for (int i = 0; i < 20; ++i) {
-        if (!(GetAsyncKeyState(VK_SHIFT) & 0x8000) && !(GetAsyncKeyState('X') & 0x8000)) {
+    /* Wait briefly for physical Ctrl/Shift/X release so target app sees clean Ctrl+C */
+    for (int i = 0; i < 30; ++i) {
+        bool ctrl_down  = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+        bool shift_down = (GetAsyncKeyState(VK_SHIFT)   & 0x8000) != 0;
+        bool x_down     = (GetAsyncKeyState('X')        & 0x8000) != 0;
+        if (!ctrl_down && !shift_down && !x_down) {
             break;
         }
         Sleep(15);
     }
 
     release_modifier_keys();
+    Sleep(25);
 
     wchar_t *backup = clipboard_get_text(hwnd);
+    clipboard_clear(hwnd);
     DWORD seq_before = GetClipboardSequenceNumber();
 
-    clipboard_clear(hwnd);
-    seq_before = GetClipboardSequenceNumber();
-
-    Sleep(30);
+    Sleep(25);
     send_ctrl_key('C');
 
-    /* Wait up to 500ms for target app to update clipboard */
+    /* Wait up to 600ms for target app to populate clipboard */
     bool updated = false;
-    for (int i = 0; i < 50; ++i) {
+    for (int i = 0; i < 60; ++i) {
         Sleep(10);
         if (GetClipboardSequenceNumber() != seq_before) {
             updated = true;
@@ -206,9 +234,9 @@ static void handle_convert_hotkey(HWND hwnd) {
     wchar_t *selected = updated ? clipboard_get_text(hwnd) : NULL;
     if (selected != NULL && selected[0] != L'\0' && convert_yeh_utf16(selected)) {
         if (clipboard_set_text(hwnd, selected)) {
-            Sleep(50);
+            Sleep(60);
             send_ctrl_key('V');
-            Sleep(220);
+            Sleep(250);
         }
     }
 
@@ -220,10 +248,42 @@ static void handle_convert_hotkey(HWND hwnd) {
     } else {
         clipboard_clear(hwnd);
     }
+
+    InterlockedExchange(&g_busy, 0);
+}
+
+static void convert_clipboard_directly(HWND hwnd) {
+    wchar_t *text = clipboard_get_text(hwnd);
+    if (text != NULL && text[0] != L'\0' && convert_yeh_utf16(text)) {
+        clipboard_set_text(hwnd, text);
+    }
+    free(text);
+}
+
+static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
+    if (nCode == HC_ACTION && (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN)) {
+        const KBDLLHOOKSTRUCT *pkb = (const KBDLLHOOKSTRUCT *)lParam;
+        if ((pkb->flags & LLKHF_INJECTED) == 0 && InterlockedCompareExchange(&g_enabled, 1, 1) == 1) {
+            bool is_x = (pkb->vkCode == 'X') || (pkb->scanCode == SCANCODE_X);
+            if (is_x) {
+                bool ctrl_down  = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+                bool shift_down = (GetAsyncKeyState(VK_SHIFT)   & 0x8000) != 0;
+                bool alt_down   = (GetAsyncKeyState(VK_MENU)    & 0x8000) != 0;
+                if (ctrl_down && shift_down && !alt_down) {
+                    if (InterlockedCompareExchange(&g_busy, 1, 0) == 0) {
+                        PostMessageW(g_hwnd, WM_APP_CONVERT, 0, 0);
+                    }
+                    return 1; /* Swallow X so active app does not react to Ctrl+Shift+X */
+                }
+            }
+        }
+    }
+    return CallNextHookEx(g_kbd_hook, nCode, wParam, lParam);
 }
 
 static void update_tray_tooltip(void) {
-    if (g_enabled) {
+    g_nid.uFlags = NIF_TIP;
+    if (InterlockedCompareExchange(&g_enabled, 1, 1) == 1) {
         wcsncpy(g_nid.szTip, L"FAdobe (Active - Ctrl+Shift+X)", 127);
     } else {
         wcsncpy(g_nid.szTip, L"FAdobe (Paused)", 127);
@@ -238,8 +298,10 @@ static void show_tray_menu(HWND hwnd) {
         return;
     }
 
+    bool enabled = InterlockedCompareExchange(&g_enabled, 1, 1) == 1;
+    AppendMenuW(hMenu, MF_STRING, ID_TRAY_CONVERT, L"Convert Clipboard Now");
     AppendMenuW(hMenu, MF_STRING, ID_TRAY_TOGGLE,
-                g_enabled ? L"Disable (Ctrl+Shift+X)" : L"Enable (Ctrl+Shift+X)");
+                enabled ? L"Disable (Ctrl+Shift+X)" : L"Enable (Ctrl+Shift+X)");
     AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
     AppendMenuW(hMenu, MF_STRING | MF_GRAYED, 0, L"Developed with \U0001F90D by Alireza_apn");
     AppendMenuW(hMenu, MF_STRING, ID_TRAY_ABOUT, L"About FAdobe");
@@ -256,31 +318,35 @@ static void show_tray_menu(HWND hwnd) {
 
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
-        case WM_HOTKEY:
-            if (wParam == ID_HOTKEY_CONVERT) {
-                handle_convert_hotkey(hwnd);
-            }
+        case WM_APP_CONVERT:
+            handle_convert_hotkey(hwnd);
             return 0;
 
         case WM_TRAYICON:
             if (lParam == WM_RBUTTONUP || lParam == WM_CONTEXTMENU) {
                 show_tray_menu(hwnd);
             } else if (lParam == WM_LBUTTONDBLCLK) {
-                g_enabled = !g_enabled;
+                LONG cur = InterlockedCompareExchange(&g_enabled, 1, 1);
+                InterlockedExchange(&g_enabled, cur ? 0 : 1);
                 update_tray_tooltip();
             }
             return 0;
 
         case WM_COMMAND:
             switch (LOWORD(wParam)) {
-                case ID_TRAY_TOGGLE:
-                    g_enabled = !g_enabled;
+                case ID_TRAY_CONVERT:
+                    convert_clipboard_directly(hwnd);
+                    break;
+                case ID_TRAY_TOGGLE: {
+                    LONG cur = InterlockedCompareExchange(&g_enabled, 1, 1);
+                    InterlockedExchange(&g_enabled, cur ? 0 : 1);
                     update_tray_tooltip();
                     break;
+                }
                 case ID_TRAY_ABOUT:
                     MessageBoxW(
                         hwnd,
-                        L"FAdobe v2.0.1\n"
+                        L"FAdobe v2.1.0\n"
                         L"Persian Yeh (\u06CC) <-> Arabic Yeh (\u064A) converter\n"
                         L"Shortcut: Ctrl + Shift + X\n\n"
                         L"Developed with \U0001F90D by Alireza_apn",
@@ -295,7 +361,10 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             return 0;
 
         case WM_DESTROY:
-            UnregisterHotKey(hwnd, ID_HOTKEY_CONVERT);
+            if (g_kbd_hook) {
+                UnhookWindowsHookEx(g_kbd_hook);
+                g_kbd_hook = NULL;
+            }
             Shell_NotifyIconW(NIM_DELETE, &g_nid);
             PostQuitMessage(0);
             return 0;
@@ -330,34 +399,41 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR pCmdLine
         return 1;
     }
 
-    HWND hwnd = CreateWindowExW(
+    g_hwnd = CreateWindowExW(
         0, CLASS_NAME, L"FAdobe",
-        0, 0, 0, 0, 0,
-        HWND_MESSAGE, NULL, hInstance, NULL
+        WS_OVERLAPPEDWINDOW, 0, 0, 0, 0,
+        NULL, NULL, hInstance, NULL
     );
 
-    if (!hwnd) {
+    if (!g_hwnd) {
         if (hMutex) CloseHandle(hMutex);
         return 1;
     }
 
-    if (!RegisterHotKey(hwnd, ID_HOTKEY_CONVERT, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 'X')) {
+    g_kbd_hook = SetWindowsHookExW(WH_KEYBOARD_LL, LowLevelKeyboardProc, hInstance, 0);
+    if (!g_kbd_hook) {
         MessageBoxW(
             NULL,
-            L"Could not register Ctrl+Shift+X. Another application may already be using this hotkey.",
+            L"Could not install keyboard listener for Ctrl+Shift+X.",
             L"FAdobe",
-            MB_OK | MB_ICONWARNING
+            MB_OK | MB_ICONERROR
         );
+        DestroyWindow(g_hwnd);
+        if (hMutex) CloseHandle(hMutex);
+        return 1;
     }
 
     ZeroMemory(&g_nid, sizeof(g_nid));
     g_nid.cbSize = sizeof(g_nid);
-    g_nid.hWnd = hwnd;
+    g_nid.hWnd = g_hwnd;
     g_nid.uID = 1;
-    g_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
+    g_nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_INFO;
     g_nid.uCallbackMessage = WM_TRAYICON;
     g_nid.hIcon = LoadIconW(hInstance, MAKEINTRESOURCEW(IDI_APPICON));
     wcsncpy(g_nid.szTip, L"FAdobe (Active - Ctrl+Shift+X)", 127);
+    wcsncpy(g_nid.szInfoTitle, L"FAdobe", 63);
+    wcsncpy(g_nid.szInfo, L"Running in tray. Select text and press Ctrl+Shift+X.", 255);
+    g_nid.dwInfoFlags = NIIF_INFO;
     Shell_NotifyIconW(NIM_ADD, &g_nid);
 
     MSG msg;

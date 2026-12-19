@@ -41,20 +41,59 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Compile Linux Native C Binary
+      - name: Compile Linux Binary and Build .deb Installer
         run: |
-          gcc -O2 -Wall -Wextra -o fadobe-linux-x86_64 linux/fadobe_linux.c
-          strip fadobe-linux-x86_64
-          chmod +x fadobe-linux-x86_64
+          VERSION="${GITHUB_REF_NAME#v}"
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            VERSION="2.1.0"
+          fi
+
+          gcc -O2 -Wall -Wextra -Werror -o fadobe linux/fadobe_linux.c
+          strip fadobe
+          chmod +x fadobe linux/install.sh
+
+          PKG_DIR="fadobe_${VERSION}_amd64"
+          mkdir -p "$PKG_DIR/DEBIAN" \
+                   "$PKG_DIR/usr/bin" \
+                   "$PKG_DIR/usr/share/applications" \
+                   "$PKG_DIR/usr/share/icons/hicolor/48x48/apps" \
+                   "$PKG_DIR/usr/share/icons/hicolor/128x128/apps" \
+                   "$PKG_DIR/usr/share/icons/hicolor/256x256/apps" \
+                   "$PKG_DIR/usr/share/icons/hicolor/512x512/apps"
+
+          install -m 755 fadobe "$PKG_DIR/usr/bin/fadobe"
+          install -m 644 linux/fadobe.desktop "$PKG_DIR/usr/share/applications/fadobe.desktop"
+          install -m 644 linux/icons/fadobe_48.png "$PKG_DIR/usr/share/icons/hicolor/48x48/apps/fadobe.png"
+          install -m 644 linux/icons/fadobe_128.png "$PKG_DIR/usr/share/icons/hicolor/128x128/apps/fadobe.png"
+          install -m 644 linux/icons/fadobe_256.png "$PKG_DIR/usr/share/icons/hicolor/256x256/apps/fadobe.png"
+          install -m 644 linux/icons/fadobe_512.png "$PKG_DIR/usr/share/icons/hicolor/512x512/apps/fadobe.png"
+
+          cat > "$PKG_DIR/DEBIAN/control" <<CTRL_EOF
+          Package: fadobe
+          Version: ${VERSION}
+          Section: utils
+          Priority: optional
+          Architecture: amd64
+          Maintainer: Alireza_apn <https://github.com/alireza-apn/FAdobe>
+          Recommends: xclip, xdotool, wl-clipboard, wtype, libnotify-bin
+          Description: FAdobe - Persian/Arabic Yeh Converter for Adobe Connect
+           Lightweight native C utility to convert Persian Yeh (U+06CC) to Arabic Yeh
+           (U+064A) and vice versa using Ctrl+Shift+X on X11 and Wayland.
+           Developed with white heart by Alireza_apn.
+          CTRL_EOF
+
+          dpkg-deb --build --root-owner-group "$PKG_DIR" "fadobe-linux-amd64.deb"
+
+          mkdir -p fadobe-linux-bundle
+          cp fadobe linux/install.sh linux/fadobe.desktop linux/fadobe.png fadobe-linux-bundle/
+          tar -czf fadobe-linux-x86_64.tar.gz fadobe-linux-bundle
 
       - uses: actions/upload-artifact@v4
         with:
           name: linux-release
           path: |
-            fadobe-linux-x86_64
-            linux/fadobe.desktop
-            linux/fadobe.png
-            linux/icons/*.png
+            fadobe-linux-amd64.deb
+            fadobe-linux-x86_64.tar.gz
 
   build-android:
     runs-on: ubuntu-latest
@@ -101,16 +140,16 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v2.0.0' }}
-          name: FAdobe ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v2.0.0' }}
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v2.1.0' }}
+          name: FAdobe ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v2.1.0' }}
           files: |
             artifacts/windows-release/fadobe-windows.exe
-            artifacts/linux-release/fadobe-linux-x86_64
-            artifacts/linux-release/fadobe.desktop
-            artifacts/linux-release/fadobe.png
+            artifacts/linux-release/fadobe-linux-amd64.deb
+            artifacts/linux-release/fadobe-linux-x86_64.tar.gz
             artifacts/android-release/fadobe-android.apk
           body: |
-            ### دانلود نسخه‌های آماده FAdobe (بازنویسی کامل با C + اپلیکیشن اندروید)
-            - **Windows:** اجرای فایل سبک `fadobe-windows.exe` (دارای آیکون System Tray و میانبر `Ctrl+Shift+X`)
-            - **Linux (X11 / Wayland):** اتصال فایل `fadobe-linux-x86_64` به شورتکات `Ctrl+Shift+X` در تنظیمات کیبورد سیستم
-            - **Android:** نصب `fadobe-android.apk`، فعال‌سازی گزینه داخل اپ **FAdobe** و استفاده از **«تبدیل ی / ي»** در منوی انتخاب متن
+            ### دانلود نسخه‌های آماده FAdobe
+            - **Windows:** اجرای فایل `fadobe-windows.exe` (دارای آیکون System Tray و میانبر `Ctrl+Shift+X` روی کیبورد فارسی و انگلیسی)
+            - **Linux (Ubuntu / Debian):** نصب آسان با `sudo apt install ./fadobe-linux-amd64.deb` و سپس بازکردن **FAdobe** از منوی برنامه‌ها (ثبت خودکار میانبر `Ctrl+Shift+X`)
+            - **Linux (سایر توزیع‌ها):** استخراج `fadobe-linux-x86_64.tar.gz` و اجرای `./install.sh`
+            - **Android:** نصب `fadobe-android.apk` و استفاده از گزینه **«تبدیل ی / ي»** در منوی انتخاب متن

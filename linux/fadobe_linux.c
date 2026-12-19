@@ -1,10 +1,12 @@
 /*
- * FAdobe v2.0.1 - Linux Native Utility (Portable C11)
- * One-shot converter for X11 & Wayland custom keyboard shortcuts.
+ * FAdobe v2.1.0 - Linux Native Utility (Portable C11)
+ * Supports X11 & Wayland with automatic fallback, desktop notifications,
+ * and automatic GNOME/XFCE shortcut registration (--setup).
+ *
  * Converts Persian Yeh (U+06CC / 0xDB 0x8C) <-> Arabic Yeh (U+064A / 0xD9 0x8A).
  *
  * Build:
- *   gcc -O2 -Wall -Wextra -o fadobe-linux-x86_64 linux/fadobe_linux.c
+ *   gcc -O2 -Wall -Wextra -o fadobe linux/fadobe_linux.c
  */
 
 #define _POSIX_C_SOURCE 200809L
@@ -21,7 +23,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define FADOBE_VERSION "2.0.1"
+#define FADOBE_VERSION "2.1.0"
 
 /* UTF-8 byte sequences (both are 2 bytes, so conversion is safely in-place) */
 #define PERSIAN_YEH_B0 0xDB
@@ -73,7 +75,6 @@ static bool command_exists(const char *cmd) {
     return found;
 }
 
-/* Returns heap-allocated buffer on success (sets *out_len), or NULL on error. */
 static unsigned char *run_capture(char *const argv[], size_t *out_len, int *exit_code) {
     int pipefd[2];
     if (pipe(pipefd) != 0) {
@@ -155,7 +156,6 @@ static unsigned char *run_capture(char *const argv[], size_t *out_len, int *exit
     return buf;
 }
 
-/* Feeds stdin to command and redirects stdout/stderr to /dev/null so clipboard daemons never hang pipes. */
 static bool run_feed(char *const argv[], const unsigned char *data, size_t len) {
     int pipefd[2];
     if (pipe(pipefd) != 0) {
@@ -226,7 +226,14 @@ static bool run_simple(char *const argv[]) {
     return WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
-/* Converts UTF-8 Persian Yeh <-> Arabic Yeh in-place. Returns true if modified. */
+static void notify_user(const char *title, const char *body) {
+    if (!command_exists("notify-send")) {
+        return;
+    }
+    char *cmd[] = { "notify-send", "-a", "FAdobe", "-i", "fadobe", (char *)title, (char *)body, NULL };
+    run_simple(cmd);
+}
+
 static bool convert_yeh_utf8(unsigned char *buf, size_t len) {
     bool has_persian = false;
     bool has_arabic = false;
@@ -267,16 +274,64 @@ static void sleep_ms(long ms) {
     nanosleep(&ts, NULL);
 }
 
+static int run_clipboard_only(void) {
+    if (is_wayland()) {
+        if (!command_exists("wl-paste") || !command_exists("wl-copy")) {
+            fprintf(stderr, "Error: install wl-clipboard (sudo apt install wl-clipboard)\n");
+            notify_user("FAdobe", "بسته wl-clipboard نصب نیست.");
+            return 1;
+        }
+        char *paste_cmd[] = { "wl-paste", "--no-newline", NULL };
+        size_t len = 0;
+        int rc = 0;
+        unsigned char *text = run_capture(paste_cmd, &len, &rc);
+        if (text && rc == 0 && len > 0 && convert_yeh_utf8(text, len)) {
+            char *copy_cmd[] = { "wl-copy", NULL };
+            run_feed(copy_cmd, text, len);
+        }
+        free(text);
+        return 0;
+    } else {
+        if (!command_exists("xclip")) {
+            fprintf(stderr, "Error: install xclip (sudo apt install xclip)\n");
+            notify_user("FAdobe", "بسته xclip نصب نیست.");
+            return 1;
+        }
+        char *paste_cmd[] = { "xclip", "-o", "-selection", "clipboard", NULL };
+        size_t len = 0;
+        int rc = 0;
+        unsigned char *text = run_capture(paste_cmd, &len, &rc);
+        if (text && rc == 0 && len > 0 && convert_yeh_utf8(text, len)) {
+            char *copy_cmd[] = { "xclip", "-i", "-selection", "clipboard", NULL };
+            run_feed(copy_cmd, text, len);
+        }
+        free(text);
+        return 0;
+    }
+}
+
 static int run_wayland(void) {
     if (!command_exists("wl-paste") || !command_exists("wl-copy")) {
         fprintf(stderr, "Error: install wl-clipboard (e.g. sudo apt install wl-clipboard)\n");
+        notify_user("FAdobe", "لطفاً wl-clipboard را نصب کنید: sudo apt install wl-clipboard");
         return 1;
     }
 
-    char *paste_cmd[] = { "wl-paste", "--primary", "--no-newline", NULL };
+    sleep_ms(120);
+
+    /* Try primary selection first; fall back to normal clipboard if primary is empty */
+    char *primary_cmd[] = { "wl-paste", "--primary", "--no-newline", NULL };
     size_t len = 0;
     int rc = 0;
-    unsigned char *selected = run_capture(paste_cmd, &len, &rc);
+    unsigned char *selected = run_capture(primary_cmd, &len, &rc);
+    bool from_primary = (selected != NULL && rc == 0 && len > 0);
+
+    if (!from_primary) {
+        free(selected);
+        char *clip_cmd[] = { "wl-paste", "--no-newline", NULL };
+        selected = run_capture(clip_cmd, &len, &rc);
+    }
+
     if (!selected || rc != 0 || len == 0) {
         free(selected);
         return 0;
@@ -295,12 +350,16 @@ static int run_wayland(void) {
     }
     free(selected);
 
+    /* Attempt auto-paste with wtype (wlroots) if available */
+    bool pasted = false;
     if (command_exists("wtype")) {
-        sleep_ms(50);
+        sleep_ms(60);
         char *wtype_cmd[] = { "wtype", "-M", "ctrl", "-k", "v", "-m", "ctrl", NULL };
-        run_simple(wtype_cmd);
-    } else {
-        fprintf(stderr, "Converted text copied to clipboard (install 'wtype' for auto-paste).\n");
+        pasted = run_simple(wtype_cmd);
+    }
+
+    if (!pasted) {
+        notify_user("FAdobe", "متن تبدیل و در کلیپ‌بورد کپی شد (Ctrl+V بزنید)");
     }
     return 0;
 }
@@ -308,8 +367,12 @@ static int run_wayland(void) {
 static int run_x11(void) {
     if (!command_exists("xclip") || !command_exists("xdotool")) {
         fprintf(stderr, "Error: install xclip and xdotool (e.g. sudo apt install xclip xdotool)\n");
+        notify_user("FAdobe", "لطفاً xclip و xdotool را نصب کنید: sudo apt install xclip xdotool");
         return 1;
     }
+
+    /* Wait briefly for shortcut modifier keys (Ctrl+Shift+X) to be released */
+    sleep_ms(140);
 
     char *backup_cmd[] = { "xclip", "-o", "-selection", "clipboard", NULL };
     size_t backup_len = 0;
@@ -317,12 +380,33 @@ static int run_x11(void) {
     unsigned char *backup = run_capture(backup_cmd, &backup_len, &backup_rc);
     bool has_backup = (backup != NULL && backup_rc == 0);
 
+    /* Try primary selection first */
     char *primary_cmd[] = { "xclip", "-o", "-selection", "primary", NULL };
     size_t len = 0;
     int rc = 0;
     unsigned char *selected = run_capture(primary_cmd, &len, &rc);
+
+    /* Fallback: if primary is empty (e.g. Ctrl+A in browser/Electron), send Ctrl+C */
+    if (!selected || rc != 0 || len == 0) {
+        free(selected);
+        selected = NULL;
+
+        char *copy_cmd_empty[] = { "xclip", "-i", "-selection", "clipboard", NULL };
+        run_feed(copy_cmd_empty, (const unsigned char *)"", 0);
+
+        char *copy_key[] = { "xdotool", "key", "--clearmodifiers", "ctrl+c", NULL };
+        run_simple(copy_key);
+        sleep_ms(140);
+
+        selected = run_capture(backup_cmd, &len, &rc);
+    }
+
     if (!selected || rc != 0 || len == 0 || !convert_yeh_utf8(selected, len)) {
         free(selected);
+        if (has_backup) {
+            char *restore_cmd[] = { "xclip", "-i", "-selection", "clipboard", NULL };
+            run_feed(restore_cmd, backup, backup_len);
+        }
         free(backup);
         return 0;
     }
@@ -336,32 +420,127 @@ static int run_x11(void) {
     }
     free(selected);
 
-    sleep_ms(50);
+    sleep_ms(70);
     char *paste_key[] = { "xdotool", "key", "--clearmodifiers", "ctrl+v", NULL };
     run_simple(paste_key);
 
     if (has_backup) {
-        sleep_ms(250);
+        sleep_ms(260);
         run_feed(copy_cmd, backup, backup_len);
     }
     free(backup);
     return 0;
 }
 
-int main(int argc, char *argv[]) {
-    if (argc > 1) {
-        if (strcmp(argv[1], "--about") == 0) {
-            printf("FAdobe %s\nDeveloped with 🤍 by Alireza_apn\n", FADOBE_VERSION);
+static int setup_desktop_shortcut(void) {
+    char exe_path[1024];
+    ssize_t n = readlink("/proc/self/exe", exe_path, sizeof(exe_path) - 1);
+    if (n > 0) {
+        exe_path[n] = '\0';
+    } else {
+        strncpy(exe_path, "fadobe", sizeof(exe_path) - 1);
+        exe_path[sizeof(exe_path) - 1] = '\0';
+    }
+
+    char cmd_str[1200];
+    snprintf(cmd_str, sizeof(cmd_str), "%s --once", exe_path);
+
+    if (command_exists("gsettings")) {
+        const char *schema = "org.gnome.settings-daemon.plugins.media-keys";
+        const char *kb_path = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/fadobe/";
+        const char *kb_schema = "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/fadobe/";
+
+        char *get_cmd[] = { "gsettings", "get", (char *)schema, "custom-keybindings", NULL };
+        size_t len = 0;
+        int rc = 0;
+        unsigned char *existing = run_capture(get_cmd, &len, &rc);
+
+        if (existing && rc == 0) {
+            char *set_name[] = { "gsettings", "set", (char *)kb_schema, "name", "FAdobe (Convert Yeh)", NULL };
+            char *set_cmd[]  = { "gsettings", "set", (char *)kb_schema, "command", cmd_str, NULL };
+            char *set_bind[] = { "gsettings", "set", (char *)kb_schema, "binding", "<Control><Shift>x", NULL };
+            run_simple(set_name);
+            run_simple(set_cmd);
+            run_simple(set_bind);
+
+            if (strstr((const char *)existing, kb_path) == NULL) {
+                char new_list[4096];
+                const char *s = (const char *)existing;
+                const char *rbracket = strrchr(s, ']');
+                const char *lbracket = strchr(s, '[');
+                if (lbracket && rbracket && rbracket > lbracket) {
+                    bool empty = true;
+                    for (const char *p = lbracket + 1; p < rbracket; ++p) {
+                        if (*p != ' ' && *p != '\t' && *p != '\n') {
+                            empty = false;
+                            break;
+                        }
+                    }
+                    if (empty) {
+                        snprintf(new_list, sizeof(new_list), "['%s']", kb_path);
+                    } else {
+                        size_t prefix_len = (size_t)(rbracket - lbracket);
+                        if (prefix_len > sizeof(new_list) - 256) {
+                            prefix_len = sizeof(new_list) - 256;
+                        }
+                        snprintf(new_list, sizeof(new_list), "%.*s, '%s']", (int)prefix_len, lbracket, kb_path);
+                    }
+                    char *set_list[] = { "gsettings", "set", (char *)schema, "custom-keybindings", new_list, NULL };
+                    run_simple(set_list);
+                }
+            }
+            free(existing);
+            printf("FAdobe shortcut (Ctrl+Shift+X) configured for GNOME!\n");
+            printf("Developed with 🤍 by Alireza_apn\n");
+            notify_user("FAdobe فعال شد", "میانبر Ctrl+Shift+X با موفقیت ثبت شد.\nDeveloped with 🤍 by Alireza_apn");
             return 0;
         }
-        if (strcmp(argv[1], "--version") == 0 || strcmp(argv[1], "-v") == 0) {
+        free(existing);
+    }
+
+    if (command_exists("xfconf-query")) {
+        char *xfce_cmd[] = {
+            "xfconf-query", "-c", "xfce4-keyboard-shortcuts",
+            "-p", "/commands/custom/<Primary><Shift>x",
+            "-n", "-t", "string", "-s", cmd_str, NULL
+        };
+        if (run_simple(xfce_cmd)) {
+            printf("FAdobe shortcut (Ctrl+Shift+X) configured for XFCE!\n");
+            printf("Developed with 🤍 by Alireza_apn\n");
+            notify_user("FAdobe فعال شد", "میانبر Ctrl+Shift+X در XFCE ثبت شد.\nDeveloped with 🤍 by Alireza_apn");
+            return 0;
+        }
+    }
+
+    printf("FAdobe %s\n", FADOBE_VERSION);
+    printf("Bind '%s' to Ctrl+Shift+X in your desktop Keyboard Shortcuts.\n", cmd_str);
+    printf("Developed with 🤍 by Alireza_apn\n");
+    notify_user("FAdobe", "دستور 'fadobe --once' را در تنظیمات کیبورد به Ctrl+Shift+X متصل کنید.");
+    return 0;
+}
+
+int main(int argc, char *argv[]) {
+    if (argc > 1) {
+        if (strcmp(argv[1], "--once") == 0) {
+            return is_wayland() ? run_wayland() : run_x11();
+        }
+        if (strcmp(argv[1], "--clipboard") == 0) {
+            return run_clipboard_only();
+        }
+        if (strcmp(argv[1], "--setup") == 0) {
+            return setup_desktop_shortcut();
+        }
+        if (strcmp(argv[1], "--about") == 0 || strcmp(argv[1], "--version") == 0 || strcmp(argv[1], "-v") == 0) {
             printf("FAdobe %s\nDeveloped with 🤍 by Alireza_apn\n", FADOBE_VERSION);
             return 0;
         }
         if (strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0) {
             printf("FAdobe %s - Convert Persian Yeh (U+06CC) <-> Arabic Yeh (U+064A)\n", FADOBE_VERSION);
-            printf("Usage: fadobe-linux-x86_64 [--version | --about | --help]\n");
-            printf("Bind this binary to Ctrl+Shift+X in your desktop keyboard shortcuts.\n");
+            printf("Usage:\n");
+            printf("  fadobe --once       Convert selected text once (use with Ctrl+Shift+X)\n");
+            printf("  fadobe --setup      Auto-configure Ctrl+Shift+X shortcut (GNOME/XFCE)\n");
+            printf("  fadobe --clipboard  Convert text currently in clipboard\n");
+            printf("  fadobe --about      Show version and author info\n");
             printf("Developed with 🤍 by Alireza_apn\n");
             return 0;
         }
