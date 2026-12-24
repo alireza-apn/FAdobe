@@ -2,6 +2,7 @@ package com.fadobe.yeh
 
 import android.app.Activity
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -22,14 +23,22 @@ import android.widget.TextView
 
 class MainActivity : Activity() {
 
+    companion object {
+        const val PREFS_NAME = "fadobe_prefs"
+        const val KEY_CLIPBOARD_MODE = "clipboard_safe_mode"
+    }
+
     private lateinit var componentName: ComponentName
     private lateinit var statusBadge: TextView
     private lateinit var toggleSwitch: Switch
+    private lateinit var modeBadge: TextView
+    private lateinit var modeSwitch: Switch
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         componentName = ComponentName(this, ConvertYehActivity::class.java)
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
         val scroll = ScrollView(this).apply {
             setBackgroundColor(Color.parseColor("#0F172A"))
@@ -77,7 +86,7 @@ class MainActivity : Activity() {
         }
         root.addView(subtitleView)
 
-        // Toggle Card
+        // Settings Card
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = cardBg("#1E293B", "#334155")
@@ -88,7 +97,8 @@ class MainActivity : Activity() {
             )
         }
 
-        val row = LinearLayout(this).apply {
+        // Row 1: Enable/Disable in text selection menu
+        val row1 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
@@ -97,7 +107,7 @@ class MainActivity : Activity() {
             )
         }
 
-        val labelCol = LinearLayout(this).apply {
+        val labelCol1 = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
@@ -108,7 +118,7 @@ class MainActivity : Activity() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             typeface = Typeface.DEFAULT_BOLD
         }
-        labelCol.addView(switchLabel)
+        labelCol1.addView(switchLabel)
 
         statusBadge = TextView(this).apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
@@ -119,7 +129,7 @@ class MainActivity : Activity() {
                 topMargin = dp(4)
             }
         }
-        labelCol.addView(statusBadge)
+        labelCol1.addView(statusBadge)
 
         toggleSwitch = Switch(this).apply {
             isChecked = isTextActionEnabled()
@@ -129,9 +139,70 @@ class MainActivity : Activity() {
             }
         }
 
-        row.addView(labelCol)
-        row.addView(toggleSwitch)
-        card.addView(row)
+        row1.addView(labelCol1)
+        row1.addView(toggleSwitch)
+        card.addView(row1)
+
+        // Divider
+        val divider = View(this).apply {
+            setBackgroundColor(Color.parseColor("#334155"))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(1)
+            ).apply {
+                topMargin = dp(16)
+                bottomMargin = dp(16)
+            }
+        }
+        card.addView(divider)
+
+        // Row 2: Adobe Connect Safe Mode (Clipboard copy instead of buggy direct replace)
+        val row2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val labelCol2 = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        val modeLabel = TextView(this).apply {
+            text = "حالت سازگار با Adobe Connect"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        labelCol2.addView(modeLabel)
+
+        modeBadge = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setLineSpacing(dp(3).toFloat(), 1f)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(4)
+            }
+        }
+        labelCol2.addView(modeBadge)
+
+        val initialClipboardMode = prefs.getBoolean(KEY_CLIPBOARD_MODE, true)
+        modeSwitch = Switch(this).apply {
+            isChecked = initialClipboardMode
+            setOnCheckedChangeListener { _, isChecked ->
+                prefs.edit().putBoolean(KEY_CLIPBOARD_MODE, isChecked).apply()
+                updateModeUI(isChecked)
+            }
+        }
+
+        row2.addView(labelCol2)
+        row2.addView(modeSwitch)
+        card.addView(row2)
         root.addView(card)
 
         // Guide Card for Android's "Manage apps" menu restriction
@@ -156,11 +227,11 @@ class MainActivity : Activity() {
         guideCard.addView(guideTitle)
 
         val guideBody = TextView(this).apply {
-            text = "در اندروید جدید (به‌ویژه رابط‌هایی مثل One UI)، سیستم‌عامل به‌صورت امنیتی نمایش گزینه‌های منوی انتخاب متن را کنترل می‌کند و اجازه بازکردن مستقیم «Manage apps» را به اپلیکیشن‌ها نمی‌دهد.\n\n" +
-                "اگر با وجود فعال بودن کلید بالا گزینه «تبدیل ی / ي» را نمی‌بینید:\n" +
+            text = "در اندروید جدید (به‌ویژه رابط‌هایی مثل One UI)، سیستم‌عامل نمایش گزینه‌های منوی انتخاب متن را کنترل می‌کند و اجازه بازکردن مستقیم «Manage apps» را به اپلیکیشن‌ها نمی‌دهد.\n\n" +
+                "اگر گزینه «تبدیل ی / ي» را نمی‌بینید:\n" +
                 "۱. داخل یک کادر متنی (مثل Adobe Connect) متنی را انتخاب کنید.\n" +
                 "۲. روی سه‌نقطه (⋮) کنار Copy/Paste بزنید.\n" +
-                "۳. گزینه Manage apps (مدیریت برنامه‌ها) را انتخاب کنید و FAdobe (تبدیل ی / ي) را فعال نمایید."
+                "۳. گزینه Manage apps را انتخاب و FAdobe (تبدیل ی / ي) را فعال کنید."
             setTextColor(Color.parseColor("#E2E8F0"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setLineSpacing(dp(4).toFloat(), 1f)
@@ -195,15 +266,13 @@ class MainActivity : Activity() {
         guideCard.addView(settingsBtn)
         root.addView(guideCard)
 
-        // Spacer
         val spacer = View(this).apply {
             layoutParams = LinearLayout.LayoutParams(0, 0, 1f)
         }
         root.addView(spacer)
 
-        // About & Version footer
         val versionView = TextView(this).apply {
-            text = "نسخه ۲.۱.۲"
+            text = "نسخه ۲.۱.۳"
             setTextColor(Color.parseColor("#64748B"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             gravity = Gravity.CENTER
@@ -232,6 +301,7 @@ class MainActivity : Activity() {
         root.addView(aboutView)
 
         updateStatusUI(toggleSwitch.isChecked)
+        updateModeUI(initialClipboardMode)
         scroll.addView(root)
         setContentView(scroll)
     }
@@ -275,6 +345,16 @@ class MainActivity : Activity() {
         } else {
             statusBadge.text = "غیرفعال — از منوی انتخاب متن پنهان شده است"
             statusBadge.setTextColor(Color.parseColor("#F87171"))
+        }
+    }
+
+    private fun updateModeUI(clipboardMode: Boolean) {
+        if (clipboardMode) {
+            modeBadge.text = "کپی خودکار در کلیپ‌بورد (جلوگیری از تکرار کلمات در Adobe Connect)"
+            modeBadge.setTextColor(Color.parseColor("#38BDF8"))
+        } else {
+            modeBadge.text = "جایگزینی مستقیم متن (مناسب کروم، تلگرام و برنامه‌های استاندارد)"
+            modeBadge.setTextColor(Color.parseColor("#CBD5E1"))
         }
     }
 

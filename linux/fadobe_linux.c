@@ -1,5 +1,5 @@
 /*
- * FAdobe v2.1.2 - Linux Native Utility (Portable C11)
+ * FAdobe v2.1.3 - Linux Native Utility (Portable C11)
  * Supports KDE Plasma (5 & 6), GNOME, XFCE on both Wayland and X11.
  * Converts Persian Yeh (U+06CC / 0xDB 0x8C) <-> Arabic Yeh (U+064A / 0xD9 0x8A).
  *
@@ -21,7 +21,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define FADOBE_VERSION "2.1.2"
+#define FADOBE_VERSION "2.1.3"
 
 /* UTF-8 byte sequences (both are 2 bytes, so conversion is safely in-place) */
 #define PERSIAN_YEH_B0 0xDB

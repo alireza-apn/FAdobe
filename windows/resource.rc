@@ -5,8 +5,8 @@
 IDI_APPICON ICON "fadobe.ico"
 
 1 VERSIONINFO
-FILEVERSION 2,1,2,0
-PRODUCTVERSION 2,1,2,0
+FILEVERSION 2,1,3,0
+PRODUCTVERSION 2,1,3,0
 FILEOS 0x40004L
 FILETYPE 0x1L
 BEGIN
@@ -16,11 +16,11 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "Alireza_apn"
       VALUE "FileDescription", "FAdobe - Persian/Arabic Yeh Converter"
-      VALUE "FileVersion", "2.1.2.0"
+      VALUE "FileVersion", "2.1.3.0"
       VALUE "InternalName", "fadobe-windows.exe"
       VALUE "OriginalFilename", "fadobe-windows.exe"
       VALUE "ProductName", "FAdobe"
-      VALUE "ProductVersion", "2.1.2.0"
+      VALUE "ProductVersion", "2.1.3.0"
     END
   END
   BLOCK "VarFileInfo"
